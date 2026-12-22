@@ -20,6 +20,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Fetch Paral skillz development and list skill changes since the last agent review
+    Sync {
+        /// Local skillz checkout (defaults to ~/code/paral/skillz)
+        #[arg(long)]
+        repo: Option<std::path::PathBuf>,
+    },
     /// Check identity and organization
     Whoami,
     /// List projects
@@ -63,6 +69,17 @@ enum Command {
         args: UpdateEntryParams,
         #[arg(long, help = "Apply this change")]
         confirm: bool,
+    },
+    /// Validate a day against Solidtime and preview its changes
+    Batch {
+        /// JSON file with date, entries, update and delete
+        file: std::path::PathBuf,
+        /// Apply after reviewing the preview
+        #[arg(long)]
+        confirm: bool,
+        /// Permit reviewed, non-duplicate overlaps when applying
+        #[arg(long)]
+        allow_overlap: bool,
     },
     /// List GitLab activity
     Gitlab(GitlabParams),
@@ -108,6 +125,7 @@ impl Command {
     async fn execute(self, api: WorklogMcp) -> Result<Value> {
         let empty = Parameters(EmptyParams {});
         let result = match self {
+            Self::Sync { .. } => unreachable!("sync runs without credentials"),
             Self::Whoami => api.solidtime_whoami(empty).await,
             Self::Projects => api.solidtime_list_projects(empty).await,
             Self::Clients => api.solidtime_list_clients(empty).await,
@@ -121,6 +139,13 @@ impl Command {
             Self::Stop { .. } => api.solidtime_stop_timer(empty).await,
             Self::Create { args, .. } => api.solidtime_create_entry(Parameters(args)).await,
             Self::Update { args, .. } => api.solidtime_update_entry(Parameters(args)).await,
+            Self::Batch {
+                file,
+                confirm,
+                allow_overlap,
+            } => {
+                return batch::run(&api.client, &file, confirm, allow_overlap).await;
+            }
             Self::Gitlab(p) => api.activity_gitlab(Parameters(p)).await,
             Self::Multica(p) => api.activity_multica(Parameters(p)).await,
             Self::Gaps(p) => api.worklog_check_gaps(Parameters(p)).await,
@@ -178,9 +203,46 @@ fn show(out: &mut impl Write, v: &Value) -> io::Result<()> {
     writeln!(out, "{v:#}")
 }
 
+// Fetch only. The agent advances refs/worklog/reviewed after comparing the actual changes.
+fn sync(repo: Option<&std::path::Path>) -> Result<Value> {
+    let repo = match repo {
+        Some(path) => path.to_owned(),
+        None => std::path::PathBuf::from(std::env::var_os("HOME").context("HOME not set")?)
+            .join("code/paral/skillz"),
+    };
+    let git = |args: &[&str]| -> Result<String> {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .output()
+            .with_context(|| format!("cannot run git in {}", repo.display()))?;
+        ensure!(
+            out.status.success(),
+            "git {} failed in {}",
+            args.join(" "),
+            repo.display()
+        );
+        Ok(String::from_utf8(out.stdout)?.trim().to_string())
+    };
+    git(&["fetch", "--no-tags", "origin", "development"])?;
+    let latest = git(&["rev-parse", "FETCH_HEAD"])?;
+    let reviewed = git(&["rev-parse", "--verify", "refs/worklog/reviewed"]).ok();
+    let changed = if let Some(base) = &reviewed {
+        git(&["diff", "--name-status", base, &latest, "--", "skills/"])?
+    } else {
+        git(&["ls-tree", "-r", "--name-only", &latest, "--", "skills/"])?
+    };
+    Ok(
+        json!({"repo":repo,"reviewed":reviewed,"latest":latest,"changes":changed.lines().collect::<Vec<_>>() }),
+    )
+}
+
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
-    let value = if let Some(preview) = cli.command.preview()? {
+    let value = if let Command::Sync { repo } = &cli.command {
+        sync(repo.as_deref())?
+    } else if let Some(preview) = cli.command.preview()? {
         preview
     } else {
         if let Some(path) = std::env::var_os("WORKLOG_ENV_FILE") {

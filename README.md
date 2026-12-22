@@ -12,7 +12,33 @@ worklog gaps --date 2026-12-21
 worklog create --date 2026-12-21 --start 08:00 --end 11:30 --project-id "$PROJECT" --description Review
 ```
 
-Times use Europe/Oslo. Piping returns JSON. Use `worklog --help` for all 17 commands. The four write commands (`create`, `update`, `start`, `stop`) preview locally until you add `--confirm`. A preview does not check server permissions or existing entries. Overlapping entries count separately.
+Times use Europe/Oslo. Piping returns JSON. Use `worklog --help` for all commands. The individual write commands (`create`, `update`, `start`, `stop`) preview locally until you add `--confirm`. A preview does not check server permissions or existing entries. Overlapping entries count separately.
+
+Use `--tag-id UUID` on `start`, `create` and `update`. On update this replaces the tag list. Day and range JSON include tag IDs. `projects` includes the project's billable default.
+
+## Day batches
+
+Use a private JSON file outside the repository. Replace sample IDs with live values from `projects`, `tasks` and `tags`.
+
+```json
+{
+  "date": "2026-11-19",
+  "entries": [
+    {"start":"08:00", "end":"09:30", "project_id":"project-uuid", "task_id":"task-uuid",
+     "tag_id":"tag-uuid", "billable":false, "description":"Reviewed deployment configuration"}
+  ],
+  "update": [],
+  "delete": []
+}
+```
+
+`worklog batch day.json` reads Solidtime and previews all changes, overlap details and resulting elapsed, logged and billable hours. Each block requires explicit billing and one tag. Omit task for no task. An update is an object with `was` (a full row from `worklog day --date DATE --json` under `entries`) and `replacement` (a full new block). For deletion, put the original day row directly into `delete`.
+
+Review before running `worklog batch day.json --confirm`. Conflicts with existing or proposed blocks require `--allow-overlap`. Matching intervals on the same project and task are rejected even with that flag. The CLI rechecks original entries, writes a snapshot to `~/.config/worklog/backups/`, then creates, updates and deletes sequentially. These calls are not atomic. Re-read the day after success or failure and reconcile before retrying.
+
+## Agent-led sync
+
+`worklog sync` fetches `origin/development` in `~/code/paral/skillz` (override with `--repo PATH`) without checking out or merging. It lists skill changes since the local Git ref `refs/worklog/reviewed`, or all skill files on first use. The worklog skill compares those commits and records the reviewed revision after review. Sync needs Git access only. It never updates the installed skill or CLI itself.
 
 ## Optional MCP server
 
@@ -44,6 +70,7 @@ pattern of the other local `*_mcp` servers.
 | `solidtime_start_timer` | Start a running timer now (fails if one is already running). |
 | `solidtime_stop_timer` | Stop the running timer by setting its end to now. |
 | `solidtime_create_entry` | Create a completed entry from a local date + start/end times. |
+| `solidtime_update_entry` | Change selected fields of an existing entry. |
 | `solidtime_week_summary` | Per-day and per-project totals for the week containing a date. |
 
 ### Activity (read-only)

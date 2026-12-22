@@ -88,6 +88,7 @@ pub fn shape_entry(entry: &Value, projects: &BTreeMap<String, (String, String)>)
         "duration_seconds": duration,
         "project": project_name,
         "project_id": if project_id.is_empty() { Value::Null } else { json!(project_id) },
+        "tags": entry.get("tags").cloned().unwrap_or(json!([])),
         "task_id": entry.get("task_id").cloned().unwrap_or(Value::Null),
         "description": entry.get("description").cloned().unwrap_or(Value::Null),
         "billable": entry.get("billable").cloned().unwrap_or(json!(false)),

@@ -2,6 +2,7 @@
 //!  * `solidtime_*` — typed Solidtime reads and writes.
 //!  * `activity_*` / `worklog_*` — read-only GitLab/Multica signals and glue.
 
+mod batch;
 pub mod cli;
 
 use std::collections::BTreeMap;
@@ -120,6 +121,9 @@ struct ListTagsParams {
 #[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct StartTimerParams {
+    /// Solidtime tag UUID (replaces the tag list when supplied).
+    #[arg(long)]
+    tag_id: Option<String>,
     /// Project UUID from the project list; omit for "No project".
     #[arg(long)]
     project_id: Option<String>,
@@ -137,6 +141,9 @@ struct StartTimerParams {
 #[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct CreateEntryParams {
+    /// Solidtime tag UUID (replaces the tag list when supplied).
+    #[arg(long)]
+    tag_id: Option<String>,
     /// Oslo-local date (YYYY-MM-DD) for the block.
     #[arg(long)]
     date: String,
@@ -163,6 +170,9 @@ struct CreateEntryParams {
 #[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct UpdateEntryParams {
+    /// Solidtime tag UUID (replaces the tag list when supplied).
+    #[arg(long)]
+    tag_id: Option<String>,
     /// Time entry UUID (the `id` from a day or range listing).
     #[arg(long)]
     entry_id: String,
@@ -192,11 +202,18 @@ struct UpdateEntryParams {
 /// Build the PUT body for an entry update; only provided fields are sent.
 fn update_body(p: &UpdateEntryParams) -> Result<Value, McpError> {
     let mut body = json!({});
+    if let Some(tag) = &p.tag_id {
+        body["tags"] = json!([tag]);
+    }
     if let Some(project) = p.project_id.as_deref() {
         body["project_id"] = json!(project);
     }
     if let Some(task) = p.task_id.as_deref() {
-        body["task_id"] = if task.is_empty() { Value::Null } else { json!(task) };
+        body["task_id"] = if task.is_empty() {
+            Value::Null
+        } else {
+            json!(task)
+        };
     }
     if let Some(description) = p.description.as_deref() {
         body["description"] = json!(description);
@@ -305,6 +322,7 @@ impl WorklogMcp {
                 json!({
                     "id": p.get("id").cloned().unwrap_or(Value::Null),
                     "name": p.get("name").cloned().unwrap_or(Value::Null),
+                    "is_billable": p["is_billable"],
                     "client_id": p.get("client_id").cloned().unwrap_or(Value::Null),
                     "is_archived": p.get("is_archived").cloned().unwrap_or(json!(false)),
                 })
@@ -432,6 +450,7 @@ impl WorklogMcp {
                 None,
                 p.description.as_deref().unwrap_or(""),
                 p.billable.unwrap_or(true),
+                p.tag_id.as_deref(),
             )
             .await
             .map_err(err)?;
@@ -496,6 +515,7 @@ impl WorklogMcp {
                 Some(&t::fmt_utc(end)),
                 p.description.as_deref().unwrap_or(""),
                 p.billable.unwrap_or(true),
+                p.tag_id.as_deref(),
             )
             .await
             .map_err(err)?;
@@ -790,6 +810,7 @@ mod tests {
     fn update_body_sends_only_given_fields() {
         let p = UpdateEntryParams {
             entry_id: "e".into(),
+            tag_id: None,
             project_id: Some("p".into()),
             task_id: Some("t".into()),
             description: None,
@@ -806,6 +827,7 @@ mod tests {
     fn update_body_converts_times_and_requires_date() {
         let mut p = UpdateEntryParams {
             entry_id: "e".into(),
+            tag_id: None,
             project_id: None,
             task_id: Some(String::new()),
             description: None,

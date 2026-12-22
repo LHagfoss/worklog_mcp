@@ -44,3 +44,17 @@ fn help_and_usage() {
     assert_eq!(run("create").status.code(), Some(2));
     assert_eq!(run("day --confirm").status.code(), Some(2));
 }
+
+#[test]
+fn tags_preview_without_credentials() {
+    for args in [
+        "start --tag-id example",
+        "create --date 2025-01-02 --start 08:00 --end 09:00 --tag-id example",
+        "update --entry-id e --tag-id example",
+    ] {
+        let out = run(args);
+        assert!(out.status.success(), "{out:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["fields"]["tag_id"], "example");
+    }
+}

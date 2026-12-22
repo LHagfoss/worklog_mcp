@@ -80,12 +80,17 @@ impl Solidtime {
     }
 
     async fn write(&self, method: reqwest::Method, path: &str, body: &Value) -> Result<Value> {
-        let response = self
+        let request = self
             .http
             .request(method, self.url(path))
             .bearer_auth(&self.token)
-            .header("Accept", "application/json")
-            .json(body)
+            .header("Accept", "application/json");
+        let request = if body.is_null() {
+            request
+        } else {
+            request.json(body)
+        };
+        let response = request
             .send()
             .await
             .with_context(|| format!("request to {path} failed"))?;
@@ -188,6 +193,7 @@ impl Solidtime {
     }
 
     /// Create a time entry. Omit `end_utc` to start a running timer.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_entry(
         &self,
         project_id: &str,
@@ -196,14 +202,15 @@ impl Solidtime {
         end_utc: Option<&str>,
         description: &str,
         billable: bool,
+        tag_id: Option<&str>,
     ) -> Result<Value> {
-        let (org, member) = self.context().await?;
         let mut body = json!({
-            "member_id": member,
             "start": start_utc,
             "billable": billable,
-            "type": "work",
         });
+        if let Some(tag) = tag_id {
+            body["tags"] = json!([tag]);
+        }
         if !project_id.is_empty() {
             body["project_id"] = json!(project_id);
         }
@@ -216,10 +223,27 @@ impl Solidtime {
         if !description.is_empty() {
             body["description"] = json!(description);
         }
+        self.post_entry(body).await
+    }
+
+    pub async fn post_entry(&self, mut body: Value) -> Result<Value> {
+        let (org, member) = self.context().await?;
+        body["member_id"] = json!(member);
+        body["type"] = json!("work");
         self.write(
             reqwest::Method::POST,
             &format!("/api/v1/organizations/{org}/time-entries"),
             &body,
+        )
+        .await
+    }
+
+    pub async fn delete_entry(&self, entry_id: &str) -> Result<Value> {
+        let (org, _) = self.context().await?;
+        self.write(
+            reqwest::Method::DELETE,
+            &format!("/api/v1/organizations/{org}/time-entries/{entry_id}"),
+            &Value::Null,
         )
         .await
     }

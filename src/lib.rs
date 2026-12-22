@@ -32,7 +32,6 @@ pub fn ok(value: Value) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
-
 pub async fn serve() -> anyhow::Result<()> {
     // Load secrets from WORKLOG_ENV_FILE when set, otherwise a `.env` in the
     // working directory or an ancestor. Existing shell variables always win.
