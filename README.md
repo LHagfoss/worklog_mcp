@@ -1,4 +1,22 @@
-# worklog_mcp
+# worklog
+
+Rust CLI for Solidtime and GitLab/Multica activity. Run `cargo install --locked --path . --bin worklog` or use `cargo run -- day`. Set `SOLIDTIME_API_KEY` or point `WORKLOG_ENV_FILE` to a trusted dotenv file containing `TOKEN`. The CLI defaults to `~/.config/worklog/.env`. Exported variables take precedence.
+
+```sh
+worklog day --date 2026-12-21
+worklog range --start-date 2026-12-14 --end-date 2026-12-21
+worklog week --json
+worklog projects
+worklog tasks --project-id "$PROJECT"
+worklog gaps --date 2026-12-21
+worklog create --date 2026-12-21 --start 08:00 --end 11:30 --project-id "$PROJECT" --description Review
+```
+
+Times use Europe/Oslo. Piping returns JSON. Use `worklog --help` for all 17 commands. The four write commands (`create`, `update`, `start`, `stop`) preview locally until you add `--confirm`. A preview does not check server permissions or existing entries. Overlapping entries count separately.
+
+## Optional MCP server
+
+Run `cargo run --bin worklog_mcp` for the existing stdio interface.
 
 A local stdio [MCP](https://modelcontextprotocol.io) server for time logging.
 
