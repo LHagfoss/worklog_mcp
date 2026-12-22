@@ -191,6 +191,7 @@ impl Solidtime {
     pub async fn create_entry(
         &self,
         project_id: &str,
+        task_id: &str,
         start_utc: &str,
         end_utc: Option<&str>,
         description: &str,
@@ -205,6 +206,9 @@ impl Solidtime {
         });
         if !project_id.is_empty() {
             body["project_id"] = json!(project_id);
+        }
+        if !task_id.is_empty() {
+            body["task_id"] = json!(task_id);
         }
         if let Some(end) = end_utc {
             body["end"] = json!(end);
@@ -228,6 +232,17 @@ impl Solidtime {
             reqwest::Method::PUT,
             &format!("/api/v1/organizations/{org}/time-entries/{entry_id}"),
             &body,
+        )
+        .await
+    }
+
+    /// Partially update an entry with an arbitrary JSON body (PUT).
+    pub async fn update_entry(&self, entry_id: &str, body: &Value) -> Result<Value> {
+        let (org, _) = self.context().await?;
+        self.write(
+            reqwest::Method::PUT,
+            &format!("/api/v1/organizations/{org}/time-entries/{entry_id}"),
+            body,
         )
         .await
     }

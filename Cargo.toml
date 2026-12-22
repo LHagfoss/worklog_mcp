@@ -1,9 +1,10 @@
 [package]
+default-run = "worklog"
 name = "worklog_mcp"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Local stdio MCP server for time logging: Solidtime plus GitLab/Multica activity signals"
+description = "Rust CLI and local stdio MCP server for time logging: Solidtime plus GitLab/Multica activity signals"
 license = "MIT"
 
 [[bin]]

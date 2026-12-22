@@ -2,6 +2,8 @@
 //!  * `solidtime_*` — typed Solidtime reads and writes.
 //!  * `activity_*` / `worklog_*` — read-only GitLab/Multica signals and glue.
 
+pub mod cli;
+
 use std::collections::BTreeMap;
 
 use rmcp::{
@@ -27,7 +29,7 @@ use crate::timeutil as t;
 
 const INSTRUCTIONS: &str = "Time logging against Solidtime, with GitLab/Multica activity as \
 evidence. All dates are YYYY-MM-DD and times HH:MM in Europe/Oslo local time. Get project ids \
-from solidtime_list_projects. To reconcile a day, use worklog_check_gaps or \
+from the project list. To reconcile a day, use worklog_check_gaps or \
 worklog_suggest_entries, then log with solidtime_create_entry. start_timer, stop_timer and \
 create_entry change the user's timesheet: confirm times and project with the user first and \
 never invent start/end times from activity spans.";
@@ -74,88 +76,177 @@ pub struct WorklogMcp {
     client: Solidtime,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 struct EmptyParams {}
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct DateParams {
     /// Oslo-local date (YYYY-MM-DD). Defaults to today when omitted.
+    #[arg(long)]
     date: Option<String>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct RangeParams {
     /// Inclusive start date (YYYY-MM-DD), Oslo-local.
+    #[arg(long)]
     start_date: String,
     /// Inclusive end date (YYYY-MM-DD), Oslo-local.
+    #[arg(long)]
     end_date: String,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct ListTasksParams {
-    /// Project UUID from solidtime_list_projects; omit to list all visible tasks.
+    /// Project UUID from the project list; omit to list all visible tasks.
+    #[arg(long)]
     project_id: Option<String>,
     /// 1-based page number; use pagination metadata to continue (default 1).
+    #[arg(long)]
     page: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct ListTagsParams {
     /// 1-based page number; use pagination metadata to continue (default 1).
+    #[arg(long)]
     page: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct StartTimerParams {
-    /// Project UUID from solidtime_list_projects; omit for "No project".
+    /// Project UUID from the project list; omit for "No project".
+    #[arg(long)]
     project_id: Option<String>,
+    /// Task UUID from the task list (must belong to project_id).
+    #[arg(long)]
+    task_id: Option<String>,
     /// What was worked on.
+    #[arg(long)]
     description: Option<String>,
     /// Billable flag (default true).
+    #[arg(long, action = clap::ArgAction::Set)]
     billable: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct CreateEntryParams {
     /// Oslo-local date (YYYY-MM-DD) for the block.
+    #[arg(long)]
     date: String,
     /// Oslo-local start time (HH:MM).
+    #[arg(long)]
     start: String,
     /// Oslo-local end time (HH:MM).
+    #[arg(long)]
     end: String,
-    /// Project UUID from solidtime_list_projects; omit for "No project".
+    /// Project UUID from the project list; omit for "No project".
+    #[arg(long)]
     project_id: Option<String>,
+    /// Task UUID from the task list (must belong to project_id).
+    #[arg(long)]
+    task_id: Option<String>,
     /// What was worked on.
+    #[arg(long)]
     description: Option<String>,
     /// Billable flag (default true).
+    #[arg(long, action = clap::ArgAction::Set)]
     billable: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(transform = compact_schema)]
+struct UpdateEntryParams {
+    /// Time entry UUID (the `id` from a day or range listing).
+    #[arg(long)]
+    entry_id: String,
+    /// New project UUID from the project list.
+    #[arg(long)]
+    project_id: Option<String>,
+    /// New task UUID from the task list; must belong to the entry's (new) project. Empty string clears it.
+    #[arg(long)]
+    task_id: Option<String>,
+    /// New description. Empty string clears it.
+    #[arg(long)]
+    description: Option<String>,
+    /// New billable flag.
+    #[arg(long, action = clap::ArgAction::Set)]
+    billable: Option<bool>,
+    /// Oslo-local date (YYYY-MM-DD); required when start or end is given.
+    #[arg(long)]
+    date: Option<String>,
+    /// New Oslo-local start time (HH:MM).
+    #[arg(long)]
+    start: Option<String>,
+    /// New Oslo-local end time (HH:MM).
+    #[arg(long)]
+    end: Option<String>,
+}
+
+/// Build the PUT body for an entry update; only provided fields are sent.
+fn update_body(p: &UpdateEntryParams) -> Result<Value, McpError> {
+    let mut body = json!({});
+    if let Some(project) = p.project_id.as_deref() {
+        body["project_id"] = json!(project);
+    }
+    if let Some(task) = p.task_id.as_deref() {
+        body["task_id"] = if task.is_empty() { Value::Null } else { json!(task) };
+    }
+    if let Some(description) = p.description.as_deref() {
+        body["description"] = json!(description);
+    }
+    if let Some(billable) = p.billable {
+        body["billable"] = json!(billable);
+    }
+    if p.start.is_some() || p.end.is_some() {
+        let date = p
+            .date
+            .as_deref()
+            .ok_or_else(|| err("date is required when changing start or end"))?;
+        if let Some(start) = p.start.as_deref() {
+            body["start"] = json!(t::fmt_utc(t::local_to_utc(date, start).map_err(err)?));
+        }
+        if let Some(end) = p.end.as_deref() {
+            body["end"] = json!(t::fmt_utc(t::local_to_utc(date, end).map_err(err)?));
+        }
+    }
+    if body.as_object().is_some_and(|o| o.is_empty()) {
+        return Err(err("nothing to update: pass at least one field"));
+    }
+    Ok(body)
+}
+
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct GitlabParams {
     /// Oslo-local date (YYYY-MM-DD) to filter events to. Defaults to today.
+    #[arg(long)]
     date: Option<String>,
     /// Recent GitLab events to fetch before filtering to the day (default 100).
+    #[arg(long)]
     per_page: Option<u32>,
     /// GitLab hostname (default git.paral.no).
+    #[arg(long)]
     host: Option<String>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(clap::Args, Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(transform = compact_schema)]
 struct MulticaParams {
     /// Multica workspace UUID (default: the CLI's configured workspace).
+    #[arg(long)]
     workspace_id: Option<String>,
     /// Max issues, 1-100 (default 20).
+    #[arg(long)]
     limit: Option<u32>,
     /// Issues to skip; use next_offset from a previous call to page.
+    #[arg(long)]
     offset: Option<u32>,
 }
 
@@ -336,6 +427,7 @@ impl WorklogMcp {
             .client
             .create_entry(
                 p.project_id.as_deref().unwrap_or(""),
+                p.task_id.as_deref().unwrap_or(""),
                 &t::fmt_utc(now),
                 None,
                 p.description.as_deref().unwrap_or(""),
@@ -399,6 +491,7 @@ impl WorklogMcp {
             .client
             .create_entry(
                 p.project_id.as_deref().unwrap_or(""),
+                p.task_id.as_deref().unwrap_or(""),
                 &t::fmt_utc(start),
                 Some(&t::fmt_utc(end)),
                 p.description.as_deref().unwrap_or(""),
@@ -413,6 +506,35 @@ impl WorklogMcp {
             "end_local": p.end,
             "hours": t::hours((end - start).num_seconds()),
             "entry": entry,
+        }))
+    }
+
+    #[tool(
+        description = "Solidtime: update an existing time entry by id. Only the fields you pass change: project_id, task_id, description, billable, and/or start/end (Oslo-local HH:MM with date). Use it to move entries between projects/tasks.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn solidtime_update_entry(
+        &self,
+        Parameters(p): Parameters<UpdateEntryParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let body = update_body(&p)?;
+        let updated = self
+            .client
+            .update_entry(&p.entry_id, &body)
+            .await
+            .map_err(err)?;
+        let projects = self.client.projects().await.map_err(err)?;
+        let index = crate::helpers::project_index(&projects);
+        let data = updated.get("data").cloned().unwrap_or(updated);
+        ok(json!({
+            "updated": true,
+            "sent": body,
+            "entry": crate::helpers::shape_entry(&data, &index),
         }))
     }
 
@@ -665,6 +787,41 @@ mod tests {
     }
 
     #[test]
+    fn update_body_sends_only_given_fields() {
+        let p = UpdateEntryParams {
+            entry_id: "e".into(),
+            project_id: Some("p".into()),
+            task_id: Some("t".into()),
+            description: None,
+            billable: None,
+            date: None,
+            start: None,
+            end: None,
+        };
+        let body = update_body(&p).unwrap();
+        assert_eq!(body, json!({"project_id": "p", "task_id": "t"}));
+    }
+
+    #[test]
+    fn update_body_converts_times_and_requires_date() {
+        let mut p = UpdateEntryParams {
+            entry_id: "e".into(),
+            project_id: None,
+            task_id: Some(String::new()),
+            description: None,
+            billable: None,
+            date: None,
+            start: Some("10:00".into()),
+            end: None,
+        };
+        assert!(update_body(&p).is_err());
+        p.date = Some("2026-11-02".into());
+        let body = update_body(&p).unwrap();
+        assert_eq!(body["start"], "2026-11-02T09:00:00Z");
+        assert!(body["task_id"].is_null());
+    }
+
+    #[test]
     fn tool_failures_become_error_results() {
         let result = tool_error(err("a timer is already running; stop it first"));
         assert_eq!(result.is_error, Some(true));
@@ -682,10 +839,13 @@ mod tests {
             let annotations = tool.annotations.as_ref().expect("annotations");
             let writes = matches!(
                 tool.name.as_ref(),
-                "solidtime_start_timer" | "solidtime_stop_timer" | "solidtime_create_entry"
+                "solidtime_start_timer"
+                    | "solidtime_stop_timer"
+                    | "solidtime_create_entry"
+                    | "solidtime_update_entry"
             );
             assert_eq!(annotations.read_only_hint, Some(!writes), "{}", tool.name);
         }
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
     }
 }
